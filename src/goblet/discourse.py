@@ -224,6 +224,17 @@ class Dialogue:
             self._finish(False,"disagreed" if status in ("opposed","both") else "unresolved")
             return self._say(critic,"disagree" if status in ("opposed","both") else "unresolved",q,"I cannot accept your account of "+str(q)+".",proof=local.get(q.opposite()))
         rule=proof.rule
+        if proof.depth>min(critic.depth,critic.attention):
+            # The listener can request a single missing step without purporting
+            # to have evaluated the complete chain or its full generalization.
+            premise=next((p for p in proof.premises if critic.theory.status(p.claim,local)!='supported' and p.claim not in issue.inspected),None)
+            if premise is not None:
+                issue.active_premise=premise.claim
+                issue.stage="await_child"
+                self.stack.append(_Issue(premise.claim,issue.speaker))
+                return self._say(critic,"clarify",premise.claim,"Can we take this one step at a time? Why "+str(premise.claim)+"?")
+            self._finish(False,"unresolved")
+            return self._say(critic,"limited",q,"I cannot hold all these steps together.")
         # A shared rule can still be challenged by an independent case.
         rows=_observations(critic.theory,rule)
         independent=self._proofs(critic,{rule.name})

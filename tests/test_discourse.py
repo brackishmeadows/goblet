@@ -83,6 +83,17 @@ class DiscourseTests(unittest.TestCase):
         self.assertEqual(d.revisions,[])
         self.assertIn(ELIGIBLE,a.theory.rules)
 
+    def test_low_depth_asks_about_one_step(self):
+        a=part("A",[P("twin","C"),P("owns","C","house")],[PERSON,RIGHT])
+        b=part("B",[P("owns","C","house")],[PERSON,RIGHT])
+        b.depth=1;b.attention=1
+        d=Dialogue(Situation(P("reclaim","C","house")),a,b)
+        self.assertEqual(d.step().kind,"proof")
+        m=d.step()
+        self.assertEqual(m.kind,"clarify")
+        self.assertEqual(m.question,P("person","C"))
+        self.assertEqual(d.stack[-1].question,P("person","C"))
+
     def test_nested_pause_preserves_question(self):
         a=part("A",[P("twin","C"),P("owns","C","house")],[PERSON,RIGHT])
         b=part("B",[P("owns","C","house")],[PERSON,RIGHT],trusted=frozenset({"A"}))
