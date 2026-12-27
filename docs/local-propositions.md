@@ -33,3 +33,32 @@ This API is an experiment, not an unrestricted logic, automatic theorem
 prover, complete source-credibility model or natural-language argument parser.
 Only a first derivation is retained. The existing arithmetic and labyrinth
 entry points remain unchanged.
+
+## Disputes that move
+
+`goblet.discourse.Dialogue` advances an actual two-party conversation:
+`Dialogue(situation, advocate, respondent).run()` returns public exchanges.
+Call `step()` for one exchange; when attention runs out, replenish it as the
+caller permits and call `resume()`. The question stack survives this pause.
+A premise challenge becomes its own question, with a proof, testimony or
+unresolved objection. On return the advocate can try an independent derivation
+rather than repeat the failed one. Participants can concede a proposition
+without accepting its advocate's rule.
+
+If an interlocutor presents a concrete counterexample, the speaker considers
+only locally known or explicitly heard and accepted evidence. A counterexample
+is checked independently of the original rule. `revise_rule` can withdraw the
+rule or propose and adopt a narrower one when a witnessed property explicitly
+distinguishes negative cases and preserves independently supported positive
+cases. This is provisional induction from limited observations, not a proof
+that the amended rule is universally correct. No missing fact is interpreted
+as a negative condition. Rule revision is local to the accepting participant;
+no other resident's doctrine is changed. The search has a finite substitution
+budget, and conversation has a turn budget.
+
+A practical proposal can follow an unresolved dispute without settling the
+underlying philosophical question. Only the caller can enact it. Existing
+engagement and algebra APIs remain compatible. The example below is a direct
+exercise of the public interface, not an account of live simulation events.
+
+    PYTHONPATH=src python examples/discourse_demo.py
