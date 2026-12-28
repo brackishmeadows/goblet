@@ -328,3 +328,6 @@ MIT. See [LICENSE](LICENSE).
 observer-specific access and learned rules, then warms a relevant field for
 the existing proposition engine. It separates recording from learning,
 and losing a memory from erasing history.
+
+[Concept chemistry](docs/concept_formation.md) explores independently
+tested distinctions and hypothetical combinations of local theories.

@@ -35,6 +35,8 @@ class ColdstoreTests(unittest.TestCase):
         self.assertEqual(a.ask('court',P('owns','Sable','cottage')).status,'unknown')
         self.assertEqual(a.ask('Mara',P('deed','Mara','cottage')).status,'unknown')
         self.assertEqual(a.revision,before)
+        self.assertEqual(set(a.observers()),{'court','Sable'})
+        self.assertEqual(len(a.evidence('court')),401)
 
     def test_budget_does_not_manufacture_unknown(self):
         t=self.a.theory('court',[(P('deed','A','H'),'deed')],[TITLE])

@@ -383,6 +383,15 @@ class EvidenceArchive:
                     r['recorded'] if direct else None,r['learned'],r['source'],r['method'])
         return tuple(v for _,v in sorted(found.items()))
 
+    def evidence(self,observer,*,at=None):
+        """Explicitly inspect the observer's direct accepted evidence, with provenance."""
+        with self.lock:return self._evidence(observer,self._at(at))
+
+    def observers(self):
+        """Auditor's list of identities with archival evidence or learned rules."""
+        with self.lock:
+            return tuple(r[0] for r in self.db.execute("SELECT observer FROM access UNION SELECT observer FROM rule_access ORDER BY observer"))
+
     def all(self,observer,*,at=None):
         """Explicitly materialize all locally accessible commitments."""
         with self.lock:
