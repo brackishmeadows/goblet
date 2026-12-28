@@ -41,9 +41,7 @@ def assess(theory: Theory, axes, *, max_depth=None, assumptions=()):
     # Two signs of a single claim are one axis, not independent coordinates.
     if len({(a.question.predicate,a.question.args) for a in axes})!=len(axes):
         raise ValueError("axes must concern different propositions")
-    t=theory.fork() if assumptions else theory
-    for a in assumptions:t.assert_fact(a,"hypothetical premise, not observed")
-    proofs=t.closure(max_depth=max_depth)
-    statuses=tuple(t.status(a.question,proofs) for a in axes)
+    press=theory.press((a.question for a in axes),max_depth=max_depth,assumptions=assumptions)
+    statuses=tuple(press.status(a.question) for a in axes)
     options={"supported":(True,),"opposed":(False,),"unknown":(False,True),"both":(False,True)}
     return FieldResult(axes,statuses,tuple(product(*(options[s] for s in statuses))),assumptions)

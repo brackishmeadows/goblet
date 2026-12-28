@@ -33,9 +33,7 @@ class Revision:
 
 def _domains(theory, rule):
     # All substitutions are made from locally known constants. No foreign facts.
-    values = sorted({a for f in theory.facts for a in f.args} |
-                    {a for r in theory.rules for f in (*r.premises, r.conclusion)
-                     for a in f.args if not a.startswith("?")})
+    values = sorted(theory.constants())
     return {v: values for v in sorted(set().union(*(p.variables for p in rule.premises)))}
 
 
@@ -97,7 +95,8 @@ def revise_rule(theory, rule, *, budget=4096):
         supporting = tuple(sorted({q for _, k, q in checked if k == "supporting case"}))
         if supporting and not any(k in ("counterexample", "contested premises", "contested conclusion") for _, k, _ in checked):
             valid.append((len(supporting), str(condition), candidate, supporting))
-    theory.rules[:] = [r for r in theory.rules if r.name not in equivalent]
+    for accepted in theory.rules[:]:
+        if accepted.name in equivalent:theory.withdraw_rule(accepted)
     best = sorted(valid, key=lambda x: (-x[0], x[1]))[0] if valid else None
     if best:
         theory.accept_rule(best[2])
@@ -171,12 +170,12 @@ class Dialogue:
             return True
         return False
 
-    def _proofs(self, p, exclude=()):
-        return p.theory.closure(max_depth=min(p.depth, p.attention), exclude=exclude)
+    def _press(self, p, questions, exclude=()):
+        return p.theory.press(questions,max_depth=min(p.depth,p.attention),exclude=exclude)
 
     def _offer(self, issue, p):
         q=issue.question
-        proofs=self._proofs(p, issue.blocked)
+        proofs=self._press(p,(q,),issue.blocked).proofs
         # The proponent can try a different derivation once an inference fails.
         proof=proofs.get(q)
         if proof and p.theory.status(q,proofs)=="both" and proof.rule and proof.rule.kind=="judgment":
@@ -211,8 +210,14 @@ class Dialogue:
     def _objection(self, issue, defender, critic):
         q=issue.question
         proof=issue.proof
-        local=self._proofs(critic)
-        status=critic.theory.status(q,local)
+        bindings={}
+        if proof.rule:
+            for pattern,actual in zip(proof.rule.premises,proof.premises):
+                bindings=bind(pattern,actual.claim,bindings)
+        exceptions=tuple(a.substitute(bindings) for a in proof.rule.unless) if proof.rule else ()
+        press=self._press(critic,(q,*(p.claim for p in proof.premises),*exceptions))
+        local=press.proofs
+        status=press.status(q)
         if status == "supported":
             if critic.false_avowal:
                 public=q.opposite()
@@ -246,14 +251,18 @@ class Dialogue:
         for pattern, actual in zip(rule.premises, proof.premises):
             bindings=bind(pattern,actual.claim,bindings)
         exception=next((local[a.substitute(bindings)] for a in rule.unless
-                        if a.substitute(bindings) in critic.theory.facts and a.substitute(bindings).opposite() not in critic.theory.facts and a.substitute(bindings) in local),None)
+                        if press.direct(a.substitute(bindings)) and not press.direct(a.substitute(bindings).opposite()) and a.substitute(bindings) in local),None)
         if exception is not None and not critic.false_avowal:
             issue.counterproof=exception
             issue.stage="exception"
             return self._say(critic,"exception",q,"That rule does not apply here: "+str(exception.claim)+".",proof=exception,rule=rule)
         rows=_observations(critic.theory,rule) if rule.kind=="fact" else None
-        independent=self._proofs(critic,{rule.name})
-        bad=next(((b,c) for b,k,c in rows or [] if k=="counterexample" and c.opposite() in independent and all(p.substitute(b) in independent for p in rule.premises)),None)
+        bad=None
+        for b,k,c in rows or []:
+            if k!="counterexample":continue
+            independent=self._press(critic,(c,*(p.substitute(b) for p in rule.premises)),{rule.name}).proofs
+            if c.opposite() in independent and all(p.substitute(b) in independent for p in rule.premises):
+                bad=(b,c);break
         if bad and not critic.false_avowal:
             b,c=bad
             issue.stage="counterexample"
@@ -301,7 +310,7 @@ class Dialogue:
                 root=self.history[0].question if self.history else self.situation.question
                 opposite=root.opposite()
                 critic=self.people[1]
-                proofs=self._proofs(critic)
+                proofs=self._press(critic,(opposite,)).proofs
                 if critic.willingness>0 and critic.attention>0 and "reason" in critic.strategies and critic.theory.status(opposite,proofs)=="supported":
                     # Avoid offering a counter-position already discussed.
                     if not any(x.actor==critic.name and x.question==opposite and x.kind in ("proof","testimony") for x in self.history):

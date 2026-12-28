@@ -111,3 +111,51 @@ A query can bound the dependency planner (`max_patterns`) and the
 number of warmed evidence records (`max_warmed`). Exhaustion raises
 `FieldLimitExceeded` rather than manufacturing an `unknown` conclusion.
 The ordinary proof engine still has its own combinatorial costs.
+
+## A press is now a first-class reasoning operation
+
+The early coldstore was an archive API with a compatibility facade. A
+`press` is the same operation on a warm `Theory` or a `ColdTheory`: declare
+the questions you will ask, optionally introduce trial premises or rules,
+and receive their supported/opposed/both/unknown status, actual proofs,
+and (for archived evidence) the records reached at the proof leaves.
+
+```python
+q = P("owns", "Mara", "cottage")
+t = a.theory("clerk")
+result = t.press([q])
+assert result.status(q) == "supported"
+
+# Would the title still stand if this rule were accepted?
+rule = Rule("renunciation defeats title",
+            (P("renounced", "?p", "?h"),), P("!owns", "?p", "?h"))
+trial = t.press([q], assumptions=[P("renounced", "Mara", "cottage")],
+                rules=[rule])
+assert trial.status(q) == "both"
+assert t.press([q]).status(q) == "supported"
+```
+
+A press evaluates both signs of each declared ground question. Asking it
+for a claim it was not commissioned to investigate is an error, *not*
+an unknown verdict. Its result is a snapshot; later real assertions or
+withdrawals require a new press. A historical archive press accepts
+`at=revision`. Trial rules are included in the backward dependency scan,
+so they can open previously unneeded evidence; neither trial facts nor rules
+are accepted into the resident's theory. Archived retrieval limits remain
+explicit, and an exhausted budget raises rather than silently lying.
+
+Dialogue, participant engagement, multi-axis field assessment, comparison
+and candidate-rule probing now ask through this common operation. The
+archive only warms the questions the operation actually uses. Candidate
+probing reads the locally known domain without materializing its records
+or their sources, then evaluates declared batches. A broad search for a
+new discriminating predicate (rule revision) still deliberately inspects
+the full locally accessible theory. Rule withdrawal has an explicit
+method shared by warm and cold theories; mutating a transient rules list
+was never a durable archive change.
+
+This is a language-level distinction: a theory is a durable set of accepted
+commitments; a press is a bounded, replaceable reading of a declared part of
+it. Storage form is not what makes an inference valid. The eager backend
+may compute its full closure, while the archive backend retrieves a signed
+dependency field. Both must give the same proofs and verdicts.

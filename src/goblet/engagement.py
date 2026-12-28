@@ -72,7 +72,8 @@ class Participant:
             return self._move("postpone","Not now. I can come back to this.",0)
         # Deliberately bounded: difficult propositions do not become available
         # just because the unlimited reasoner could derive them.
-        proofs=self.theory.closure(max_depth=min(self.depth,self.attention))
+        questions=(q,*(p.claim for p in previous.proof.premises)) if previous and previous.proof else (q,)
+        proofs=self.theory.press(questions,max_depth=min(self.depth,self.attention)).proofs
         status=self.theory.status(q,proofs)
 
         for strategy in self.strategies:

@@ -90,7 +90,64 @@ def bind(pattern: Atom, fact: Atom, bindings):
     return result
 
 
+
+@dataclass(frozen=True)
+class Press:
+    """A finite set of questions, evaluated together in one local snapshot.
+
+    A press does not promise answers outside its declared field. Proof trees
+    can expose intermediate claims, but an unasked claim is not "unknown".
+    """
+    questions: tuple[Atom, ...]
+    proofs: dict[Atom, Proof]
+    direct_facts: frozenset[Atom]
+    revision: int | None = None
+    evidence: tuple = ()
+
+    def _check(self, claim):
+        if claim not in self.questions and claim.opposite() not in self.questions:
+            raise ValueError("claim is outside the press")
+
+    def status(self, claim):
+        self._check(claim)
+        return ("both" if claim.opposite() in self.proofs else "supported") if claim in self.proofs else ("opposed" if claim.opposite() in self.proofs else "unknown")
+
+    def proof(self, claim):
+        self._check(claim)
+        return self.proofs.get(claim)
+
+    def direct(self, claim):
+        self._check(claim)
+        return claim in self.direct_facts
+
+    def sources(self, claim):
+        """Archived records at this proof's leaves, not hypothetical premises."""
+        proof=self.proof(claim)
+        def leaves(p):
+            if p is None:return set()
+            if p.rule is None:return {p.claim}
+            return set().union(*(leaves(k) for k in p.premises))
+        claims=leaves(proof)
+        return tuple(e for e in self.evidence if e.statement in claims)
+
+
+def _questions(questions):
+    questions=tuple(dict.fromkeys(questions))
+    if not questions or any(q.variables for q in questions):
+        raise ValueError("a press needs ground questions")
+    return questions
+
+
+def evaluate_press(theory, questions, *, max_depth=None, exclude=(), revision=None, evidence=()):
+    questions=_questions(questions)
+    signed=set(questions)|{q.opposite() for q in questions}
+    closure=theory.closure(exclude=exclude,max_depth=max_depth)
+    return Press(questions,{q:p for q,p in closure.items() if q in signed},
+                 frozenset(q for q in signed if q in theory.facts),revision,tuple(evidence))
+
 class Theory:
+    press_batch_size = None
+
     def __init__(self, name, facts: Iterable[tuple[Atom, str]] = (), rules: Iterable[Rule] = ()):
         self.name = name
         self.facts = {}
@@ -108,6 +165,22 @@ class Theory:
     def accept_rule(self, rule):
         if rule not in self.rules:
             self.rules.append(rule)
+
+    def withdraw_rule(self, rule):
+        if rule in self.rules:self.rules.remove(rule)
+
+    def press(self, questions, *, assumptions=(), rules=(), exclude=(), max_depth=None):
+        questions=_questions(questions)
+        assumptions=tuple(assumptions);rules=tuple(rules)
+        t=self.fork() if assumptions or rules else self
+        for a in assumptions:t.assert_fact(a,"hypothetical premise, not observed")
+        for r in rules:t.accept_rule(r)
+        return evaluate_press(t,questions,exclude=exclude,max_depth=max_depth)
+
+    def constants(self):
+        return {a for fact in self.facts for a in fact.args} | {
+            a for r in self.rules for f in (*r.premises,r.conclusion)
+            for a in f.args if not a.startswith("?")}
 
     def withdraw(self, statement, source=None):
         if statement not in self.facts:
@@ -167,22 +240,31 @@ class Theory:
 
 def compare(left, right, question):
     """Locate disagreement at the leaves of one actual proof; absence != denial."""
-    lp, rp = left.closure(), right.closure()
-    result = {"question": str(question), left.name: left.status(question, lp), right.name: right.status(question, rp), "differences": []}
-    def inspect(proof, owner, other, other_proofs):
-        if proof.claim in other_proofs:
+    first=[left.press((question,)),right.press((question,))]
+    def claims(proof):
+        return {proof.claim}.union(*(claims(x) for x in proof.premises)) if proof else set()
+    roots={question,question.opposite()}
+    for press in first:
+        for q in tuple(roots):roots.update(claims(press.proofs.get(q)))
+    # Ask each participant only about the publicly offered proof leaves/steps.
+    # These questions expose no additional evidence and never teach a claim.
+    ordered=tuple(sorted(roots))
+    lp,rp=left.press(ordered),right.press(ordered)
+    result = {"question": str(question), left.name: lp.status(question), right.name: rp.status(question), "differences": []}
+    def inspect(proof, owner, other, other_press):
+        if other_press.proof(proof.claim):
             return
         if proof.rule is None:
-            result["differences"].append((owner.name, "premise", str(proof.claim), other.status(proof.claim, other_proofs)))
+            result["differences"].append((owner.name, "premise", str(proof.claim), other_press.status(proof.claim)))
             return
         if not any(r.equivalent(proof.rule) for r in other.rules):
             result["differences"].append((owner.name, "rule", str(proof.rule), "not accepted by " + other.name))
         for p in proof.premises:
-            inspect(p, owner, other, other_proofs)
+            inspect(p, owner, other, other_press)
     for owner, other, p, q in ((left,right,lp,rp),(right,left,rp,lp)):
         for claim in (question, question.opposite()):
-            if claim in p:
-                inspect(p[claim], owner, other, q)
+            if p.proof(claim):
+                inspect(p.proof(claim), owner, other, q)
     result["differences"] = list(dict.fromkeys(result["differences"]))
     return result
 
@@ -194,28 +276,40 @@ def probe_rule(theory, rule, domains, *, exclude=()):
     Unobserved or contrary premises are not counterexamples.
     """
     variables = sorted(set().union(*(p.variables for p in rule.premises)))
-    proofs = theory.closure(exclude=set(exclude) | {rule.name} | {r.name for r in theory.rules if r.equivalent(rule)})
+    exclude=set(exclude) | {rule.name} | {r.name for r in theory.rules if r.equivalent(rule)}
     rows = []
-    for values in product(*(domains[v] for v in variables)):
-        b = dict(zip(variables, values))
-        premises = tuple(p.substitute(b) for p in rule.premises)
-        conclusion = rule.conclusion.substitute(b)
-        statuses = [theory.status(p, proofs) for p in premises]
-        if any(a.substitute(b) in theory.facts and a.substitute(b).opposite() not in theory.facts for a in rule.unless):
-            classification = "explicit exception"
-        elif not all(s in ("supported","both") for s in statuses):
-            classification = "inapplicable" if "opposed" in statuses else "insufficient premises"
-        elif "both" in statuses:
-            classification = "contested premises"
-        else:
-            classification = {"supported": "supporting case", "opposed": "counterexample", "both": "contested conclusion", "unknown": "open question"}[theory.status(conclusion, proofs)]
-            # A normative inference is grounds for a different judgment, not
-            # an independently observed counterexample to a factual law.
-            if classification == "counterexample" and proofs[conclusion.opposite()].judgment:
-                classification = "competing judgment"
-            if classification == "supporting case" and proofs[conclusion].judgment:
-                classification = "judgment support"
-        rows.append((b, classification, conclusion))
+    bindings=product(*(domains[v] for v in variables))
+    # Batch the bounded candidate field instead of warming unrelated history.
+    # An eager theory can evaluate the whole requested field in one pass.
+    from itertools import islice
+    batchsize=theory.press_batch_size
+    while True:
+        batch=list(islice(bindings,batchsize))
+        if not batch:break
+        cases=[]
+        for values in batch:
+            b=dict(zip(variables,values))
+            premises=tuple(p.substitute(b) for p in rule.premises)
+            conclusion=rule.conclusion.substitute(b)
+            exceptions=tuple(a.substitute(b) for a in rule.unless)
+            cases.append((b,premises,conclusion,exceptions))
+        asked=tuple(dict.fromkeys(q for _,p,c,e in cases for q in (*p,c,*e)))
+        press=theory.press(asked,exclude=exclude)
+        for b,premises,conclusion,exceptions in cases:
+            statuses = [press.status(p) for p in premises]
+            if any(press.direct(a) and not press.direct(a.opposite()) for a in exceptions):
+                classification = "explicit exception"
+            elif not all(s in ("supported","both") for s in statuses):
+                classification = "inapplicable" if "opposed" in statuses else "insufficient premises"
+            elif "both" in statuses:
+                classification = "contested premises"
+            else:
+                classification = {"supported": "supporting case", "opposed": "counterexample", "both": "contested conclusion", "unknown": "open question"}[press.status(conclusion)]
+                if classification == "counterexample" and press.proof(conclusion.opposite()).judgment:
+                    classification = "competing judgment"
+                if classification == "supporting case" and press.proof(conclusion).judgment:
+                    classification = "judgment support"
+            rows.append((b, classification, conclusion))
     return rows
 
 

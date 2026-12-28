@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import RLock
 import json
 import sqlite3
-from .propositions import Atom, Rule, Theory, Proof
+from .propositions import Atom, Rule, Theory, Proof, _questions, evaluate_press
 
 FORMAT = 1
 
@@ -398,13 +398,32 @@ class EvidenceArchive:
             at=self._at(at);e=self._evidence(observer,at)
             return Theory(str(observer),((r.statement,r.source) for r in e),self.rules(observer,at=at))
 
-    def warm(self,observer,questions,*,at=None,exclude=(),max_patterns=4096,max_warmed=None):
+    def warm(self,observer,questions,*,at=None,exclude=(),max_patterns=4096,max_warmed=None,assumptions=(),extra_rules=()):
         """Hydrate only evidence relevant to both signs of the ground questions."""
         with self.lock:
-            at=self._at(at);rules=[r for r in self.rules(observer,at=at) if r.name not in exclude]
+            at=self._at(at);rules=[r for r in dict.fromkeys((*self.rules(observer,at=at),*extra_rules)) if r.name not in exclude]
             patterns,selected=dependency_field(tuple(questions),rules,max_patterns=max_patterns)
             e=self._evidence(observer,at,patterns,max_warmed=max_warmed)
-            return WarmField(Theory(str(observer),((r.statement,r.source) for r in e),selected),e,patterns,at)
+            t=Theory(str(observer),((r.statement,r.source) for r in e),selected)
+            for a in assumptions:t.assert_fact(a,"hypothetical premise, not observed")
+            return WarmField(t,e,patterns,at)
+
+    def press(self,observer,questions,*,at=None,assumptions=(),rules=(),exclude=(),max_depth=None,max_patterns=4096,max_warmed=None):
+        """Evaluate a declared question field without committing trial inputs."""
+        questions=_questions(questions)
+        field=self.warm(observer,questions,at=at,exclude=exclude,max_patterns=max_patterns,
+                        max_warmed=max_warmed,assumptions=assumptions,extra_rules=rules)
+        return evaluate_press(field.theory,questions,max_depth=max_depth,
+                              revision=field.revision,evidence=field.evidence)
+
+    def constants(self,observer,*,at=None):
+        """Local known domain without materializing facts, sources or proofs."""
+        with self.lock:
+            at=self._at(at)
+            rows=self.db.execute("""SELECT DISTINCT x.value FROM arguments x JOIN access a ON x.record=a.record
+                WHERE a.observer=? AND a.learned<=? AND (a.forgotten IS NULL OR a.forgotten>?)""",(str(observer),at,at))
+            return {r[0] for r in rows} | {v for r in self.rules(observer,at=at)
+                for f in (*r.premises,r.conclusion) for v in f.args if not v.startswith("?")}
 
     def ask(self,observer,question,*,at=None,max_depth=None,exclude=(),max_patterns=4096,max_warmed=None):
         field=self.warm(observer,(question,),at=at,exclude=exclude,max_patterns=max_patterns,max_warmed=max_warmed)
@@ -434,6 +453,8 @@ class ColdTheory:
     theory, never of the whole archive. Hypothetical forks remain warm
     and ephemeral rather than committing fabricated evidence.
     """
+    press_batch_size = 64
+
     def __init__(self,archive,name):
         self.archive=archive;self.name=str(name)
 
@@ -449,6 +470,14 @@ class ColdTheory:
         return self.archive.assert_for(self.name,statement,source,origin=origin,method=method,event=event)
 
     def accept_rule(self,rule):self.archive.accept_rule(self.name,rule)
+    def withdraw_rule(self,rule):self.archive.withdraw_rule(self.name,rule)
+
+    def constants(self):return self.archive.constants(self.name)
+
+    def press(self,questions,*,assumptions=(),rules=(),exclude=(),max_depth=None,max_patterns=4096,max_warmed=None):
+        return self.archive.press(self.name,questions,assumptions=assumptions,rules=rules,
+                                  exclude=exclude,max_depth=max_depth,max_patterns=max_patterns,max_warmed=max_warmed)
+
     def withdraw(self,statement,source=None):self.archive.withdraw(self.name,statement,source)
     def closure(self,*,exclude=(),max_depth=None):
         return self.archive.all(self.name).closure(exclude=exclude,max_depth=max_depth)

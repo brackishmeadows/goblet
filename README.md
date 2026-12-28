@@ -322,9 +322,9 @@ The test suite includes a static cheat detector for these shortcuts.
 
 MIT. See [LICENSE](LICENSE).
 
-### Experimental evidence coldstore
+### Evidence coldstore and scoped presses
 
-[Coldstore](docs/coldstore.md) preserves authored and simulated assertions,
+[Coldstore and the press](docs/coldstore.md) preserve authored and simulated assertions,
 observer-specific access and learned rules, then warms a relevant field for
 the existing proposition engine. It separates recording from learning,
 and losing a memory from erasing history.
