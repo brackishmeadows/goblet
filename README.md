@@ -331,3 +331,7 @@ and losing a memory from erasing history.
 
 [Concept chemistry](docs/concept_formation.md) explores independently
 tested distinctions and hypothetical combinations of local theories.
+
+### Inquiry operations
+
+[Find, Why Not, independent grounds, intervention, contrast and qualification](docs/inquiry.md) extend the same local theory contract without making storage or speculation into belief. Run `PYTHONPATH=src python examples/inquiry_lab.py` for an executable example.

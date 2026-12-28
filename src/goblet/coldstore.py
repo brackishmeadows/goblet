@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import RLock
 import json
 import sqlite3
-from .propositions import Atom, Rule, Theory, Proof, _questions, evaluate_press
+from .propositions import Atom, Rule, Theory, Proof, _questions, evaluate_press, matches, _rule_vocabulary, ReasoningOperations
 
 FORMAT = 1
 
@@ -83,7 +83,7 @@ class FieldLimitExceeded(RuntimeError):
     """The relevant field could not be safely warmed within the chosen budget."""
 
 
-def dependency_field(questions, rules, *, max_patterns=4096):
+def dependency_field(questions, rules, *, max_patterns=4096, allow_patterns=False):
     """Conservative backward demand propagation, with cyclic rules.
 
     Ground arguments flow from a question to applicable rule heads and
@@ -102,7 +102,7 @@ def dependency_field(questions, rules, *, max_patterns=4096):
                 raise FieldLimitExceeded("dependency field exceeded its pattern budget")
             queue.append(p)
     for q in questions:
-        if q.variables:raise ValueError("archive questions must be ground")
+        if q.variables and not allow_patterns:raise ValueError("archive questions must be ground")
         add(demands,Pattern.of(q));add(demands,Pattern.of(q.opposite()))
     k=0
     while k<len(demands):
@@ -398,11 +398,11 @@ class EvidenceArchive:
             at=self._at(at);e=self._evidence(observer,at)
             return Theory(str(observer),((r.statement,r.source) for r in e),self.rules(observer,at=at))
 
-    def warm(self,observer,questions,*,at=None,exclude=(),max_patterns=4096,max_warmed=None,assumptions=(),extra_rules=()):
+    def warm(self,observer,questions,*,at=None,exclude=(),max_patterns=4096,max_warmed=None,assumptions=(),extra_rules=(),allow_patterns=False):
         """Hydrate only evidence relevant to both signs of the ground questions."""
         with self.lock:
             at=self._at(at);rules=[r for r in dict.fromkeys((*self.rules(observer,at=at),*extra_rules)) if r.name not in exclude]
-            patterns,selected=dependency_field(tuple(questions),rules,max_patterns=max_patterns)
+            patterns,selected=dependency_field(tuple(questions),rules,max_patterns=max_patterns,allow_patterns=allow_patterns)
             e=self._evidence(observer,at,patterns,max_warmed=max_warmed)
             t=Theory(str(observer),((r.statement,r.source) for r in e),selected)
             for a in assumptions:t.assert_fact(a,"hypothetical premise, not observed")
@@ -415,6 +415,26 @@ class EvidenceArchive:
                         max_warmed=max_warmed,assumptions=assumptions,extra_rules=rules)
         return evaluate_press(field.theory,questions,max_depth=max_depth,
                               revision=field.revision,evidence=field.evidence)
+
+    def find(self,observer,pattern,*,at=None,assumptions=(),rules=(),exclude=(),max_depth=None,
+             max_patterns=4096,max_warmed=None,max_matches=None):
+        """Retrieve the relevant local relational field, not the entire domain."""
+        field=self.warm(observer,(pattern,),at=at,exclude=exclude,max_patterns=max_patterns,
+                        max_warmed=max_warmed,assumptions=assumptions,extra_rules=rules,allow_patterns=True)
+        return matches(pattern,field.theory.closure(max_depth=max_depth),max_matches=max_matches)
+
+    def direct_sources(self,observer,claim,*,at=None):
+        if claim.variables:raise ValueError("direct sources require a ground claim")
+        with self.lock:
+            at=self._at(at)
+            return frozenset(e.source for e in self._evidence(observer,at,(Pattern.of(claim),)))
+
+    def vocabulary(self,observer,*,at=None):
+        with self.lock:
+            at=self._at(at)
+            rows=self.db.execute("""SELECT DISTINCT r.predicate,r.arity FROM records r JOIN access a ON a.record=r.id
+                WHERE a.observer=? AND a.learned<=? AND (a.forgotten IS NULL OR a.forgotten>?)""",(str(observer),at,at))
+            return tuple(sorted({tuple(r) for r in rows}|_rule_vocabulary(self.rules(observer,at=at))))
 
     def constants(self,observer,*,at=None):
         """Local known domain without materializing facts, sources or proofs."""
@@ -445,7 +465,7 @@ class EvidenceArchive:
         return t
 
 
-class ColdTheory:
+class ColdTheory(ReasoningOperations):
     """Compatibility facade for existing local reasoners.
 
     A single status question is a bounded warming press. Full closure,
@@ -472,6 +492,14 @@ class ColdTheory:
     def accept_rule(self,rule):self.archive.accept_rule(self.name,rule)
     def withdraw_rule(self,rule):self.archive.withdraw_rule(self.name,rule)
 
+    def find(self,pattern,*,assumptions=(),rules=(),exclude=(),max_depth=None,max_patterns=4096,max_warmed=None,max_matches=None):
+        return self.archive.find(self.name,pattern,assumptions=assumptions,rules=rules,exclude=exclude,
+                                 max_depth=max_depth,max_patterns=max_patterns,max_warmed=max_warmed,max_matches=max_matches)
+
+    def direct_sources(self,claim):return self.archive.direct_sources(self.name,claim)
+
+    def vocabulary(self):return self.archive.vocabulary(self.name)
+
     def constants(self):return self.archive.constants(self.name)
 
     def press(self,questions,*,assumptions=(),rules=(),exclude=(),max_depth=None,max_patterns=4096,max_warmed=None):
@@ -496,12 +524,23 @@ def main():
     p.add_argument("predicate")
     p.add_argument("terms",nargs="*")
     p.add_argument("--negative",action="store_true")
+    p.add_argument("--find",action="store_true",help="find known ground instances of a pattern")
+    p.add_argument("--max-matches",type=int)
     p.add_argument("--at",type=int)
     p.add_argument("--max-depth",type=int)
     args=p.parse_args()
     archive=EvidenceArchive(args.archive,create=False)
     try:
-        a=archive.ask(args.observer,Atom(args.predicate,tuple(args.terms),args.negative),
+        question=Atom(args.predicate,tuple(args.terms),args.negative)
+        if args.find:
+            rows=archive.find(args.observer,question,at=args.at,max_depth=args.max_depth,max_matches=args.max_matches)
+            for row in rows:
+                print(row.status+" — "+str(row.claim))
+                for proof in (row.proof,row.counterproof):
+                    if proof:print("\n".join(proof.lines()))
+            print(f"{len(rows)} known instances.")
+            return
+        a=archive.ask(args.observer,question,
                       at=args.at,max_depth=args.max_depth)
         print(a.status+" — "+str(a.question))
         for proof in (a.proof,a.counterproof):

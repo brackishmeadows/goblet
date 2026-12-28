@@ -91,6 +91,45 @@ def bind(pattern: Atom, fact: Atom, bindings):
 
 
 
+
+class SearchLimitExceeded(RuntimeError):
+    """A bounded symbolic search could not return the complete result."""
+
+
+@dataclass(frozen=True)
+class Match:
+    """One ground instance of a signed pattern, with locally derived grounds.
+
+    The claim has the sign of the requested pattern. A contrary-only match
+    is reported as opposed, not suppressed or turned into a positive fact.
+    """
+    claim: Atom
+    bindings: dict[str, str]
+    status: str
+    proof: Proof | None
+    counterproof: Proof | None
+
+
+def matches(pattern, proofs, *, max_matches=None):
+    if max_matches is not None and max_matches < 0:
+        raise ValueError("negative match budget")
+    rows={}
+    for fact in proofs:
+        claim=fact if fact.negative==pattern.negative else fact.opposite()
+        if claim in rows:continue
+        binding=bind(pattern,claim,{})
+        if binding is None:continue
+        if max_matches is not None and len(rows)>=max_matches:
+            raise SearchLimitExceeded("find exceeded its match budget")
+        pos,neg=proofs.get(claim),proofs.get(claim.opposite())
+        status="both" if pos and neg else "supported" if pos else "opposed"
+        rows[claim]=Match(claim,binding,status,pos,neg)
+    return tuple(rows[k] for k in sorted(rows))
+
+
+def _rule_vocabulary(rules):
+    return {(f.predicate,len(f.args)) for r in rules for f in (*r.premises,r.conclusion,*r.unless)}
+
 @dataclass(frozen=True)
 class Press:
     """A finite set of questions, evaluated together in one local snapshot.
@@ -145,7 +184,33 @@ def evaluate_press(theory, questions, *, max_depth=None, exclude=(), revision=No
     return Press(questions,{q:p for q,p in closure.items() if q in signed},
                  frozenset(q for q in signed if q in theory.facts),revision,tuple(evidence))
 
-class Theory:
+class ReasoningOperations:
+    """Public reasoning vocabulary shared by the two storage backends."""
+    def why_not(self, question, **options):
+        from .inquiry import why_not
+        return why_not(self,question,**options)
+
+    def independent_grounds(self, question, **options):
+        from .independent import independent_grounds
+        return independent_grounds(self,question,**options)
+
+    def intervene(self, questions, **options):
+        from .intervention import intervene
+        return intervene(self,questions,**options)
+
+    def compare(self, other, question):
+        return compare(self,other,question)
+
+    def contrast(self, rule, cases, **options):
+        from .qualification import contrast
+        return contrast(self,rule,cases,**options)
+
+    def qualify(self, rule, training, **options):
+        from .qualification import qualify
+        return qualify(self,rule,training,**options)
+
+
+class Theory(ReasoningOperations):
     press_batch_size = None
 
     def __init__(self, name, facts: Iterable[tuple[Atom, str]] = (), rules: Iterable[Rule] = ()):
@@ -176,6 +241,22 @@ class Theory:
         for a in assumptions:t.assert_fact(a,"hypothetical premise, not observed")
         for r in rules:t.accept_rule(r)
         return evaluate_press(t,questions,exclude=exclude,max_depth=max_depth)
+
+    def find(self, pattern, *, assumptions=(), rules=(), exclude=(), max_depth=None, max_matches=None):
+        """Find known ground instances of either sign of a local proposition."""
+        assumptions=tuple(assumptions);rules=tuple(rules)
+        t=self.fork() if assumptions or rules else self
+        for a in assumptions:t.assert_fact(a,"hypothetical premise, not observed")
+        for r in rules:t.accept_rule(r)
+        return matches(pattern,t.closure(exclude=exclude,max_depth=max_depth),max_matches=max_matches)
+
+    def direct_sources(self,claim):
+        if claim.variables:raise ValueError("direct sources require a ground claim")
+        return frozenset(self.facts.get(claim,()))
+
+    def vocabulary(self):
+        """Locally accessible predicate signatures, not a global ontology."""
+        return tuple(sorted({(f.predicate,len(f.args)) for f in self.facts}|_rule_vocabulary(self.rules)))
 
     def constants(self):
         return {a for fact in self.facts for a in fact.args} | {

@@ -21,6 +21,8 @@ class Exchange:
     rule: Rule | None = None
     candidate: Rule | None = None
     evidence: tuple[Proof, ...] = ()
+    obstacle: Atom | None = None
+    obstacle_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -140,9 +142,9 @@ class Dialogue:
         self._counterclaim_done = False
         self.resolution: Atom | None = None
 
-    def _say(self, p, kind, q, text, *, proof=None, rule=None, candidate=None, evidence=(), cost=1):
+    def _say(self, p, kind, q, text, *, proof=None, rule=None, candidate=None, evidence=(), cost=1, obstacle=None, obstacle_kind=None):
         p.attention -= min(p.attention, cost)
-        x = Exchange(p.name, kind, q, text, proof, rule, candidate, evidence)
+        x = Exchange(p.name, kind, q, text, proof, rule, candidate, evidence, obstacle, obstacle_kind)
         self.history.append(x)
         return x
 
@@ -188,6 +190,25 @@ class Dialogue:
                 issue.question=q.opposite()
                 return self._offer(issue,p)
             self._finish(False, "unresolved")
+            if proof is None and p.attention>=2 and not p.false_avowal:
+                # A failed inference may still identify one useful next question.
+                # No other person's theory is read, and the suggested premise
+                # is not asserted or accepted as testimony.
+                audit=p.theory.why_not(q,max_depth=min(p.depth,p.attention),
+                                       max_branches=min(8,p.attention),exclude=issue.blocked)
+                ranked=[]
+                for route in audit.routes:
+                    if not route.grounded or route.reason=="budget exhausted":continue
+                    supported=sum(x.status in ("supported","both") for x in route.premises)
+                    if not supported and any(k not in route.rule.conclusion.variables for k,_ in route.bindings):continue
+                    for x in route.exceptions:
+                        if x.decisive_exception:ranked.append((-supported,0,x.claim,"exception"))
+                    for x in route.premises:
+                        if x.status in ("unknown","opposed"):ranked.append((-supported,1,x.claim,x.status))
+                if ranked:
+                    _,_,a,kind=min(ranked)
+                    text=({"exception":"That route is blocked by ","opposed":"My grounds oppose ","unknown":"I would need to establish "}[kind]+str(a)+".")
+                    return self._say(p,"unresolved",q,text,obstacle=a,obstacle_kind=kind)
             return self._say(p, "unresolved", q, "I cannot establish " + str(q) + " on those grounds.")
         issue.attempted.add(proof)
         if p.false_avowal:
