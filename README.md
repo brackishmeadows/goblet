@@ -321,3 +321,10 @@ The test suite includes a static cheat detector for these shortcuts.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+### Experimental evidence coldstore
+
+[Coldstore](docs/coldstore.md) preserves authored and simulated assertions,
+observer-specific access and learned rules, then warms a relevant field for
+the existing proposition engine. It separates recording from learning,
+and losing a memory from erasing history.
