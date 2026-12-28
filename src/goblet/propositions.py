@@ -39,14 +39,21 @@ class Rule:
     name: str
     premises: tuple[Atom, ...]
     conclusion: Atom
+    kind: str = "fact"
+    unless: tuple[Atom, ...] = ()
 
     def __post_init__(self):
         variables = set().union(*(p.variables for p in self.premises))
-        if not self.premises or not self.conclusion.variables <= variables:
+        if self.kind not in ("fact", "judgment"):
+            raise ValueError("unknown rule kind")
+        if not self.premises or not self.conclusion.variables <= variables or any(not a.variables <= variables for a in self.unless):
             raise ValueError("rule needs premises binding every conclusion variable")
 
     def __str__(self):
-        return " & ".join(map(str, self.premises)) + " -> " + str(self.conclusion)
+        return " & ".join(map(str, self.premises)) + " -> " + str(self.conclusion) + (" unless " + " or ".join(map(str, self.unless)) if self.unless else "")
+
+    def equivalent(self, other):
+        return (self.premises, self.conclusion, self.kind, self.unless) == (other.premises, other.conclusion, other.kind, other.unless)
 
 
 @dataclass(frozen=True)
@@ -59,6 +66,10 @@ class Proof:
     @property
     def depth(self):
         return 0 if not self.premises else 1+max(p.depth for p in self.premises)
+
+    @property
+    def judgment(self):
+        return bool(self.rule and self.rule.kind=="judgment") or any(p.judgment for p in self.premises)
 
     def lines(self, indent=0):
         text = "  " * indent + str(self.claim) + " [" + self.source + "]"
@@ -133,6 +144,10 @@ class Theory:
                     if not paths:
                         break
                 for bindings, chain in paths:
+                    # Exceptions require explicit locally accepted evidence.
+                    # They are not negation by absence or inferred rival judgments.
+                    if any(a.substitute(bindings) in self.facts and a.substitute(bindings).opposite() not in self.facts for a in rule.unless):
+                        continue
                     conclusion = rule.conclusion.substitute(bindings)
                     candidate=Proof(conclusion, rule.name, rule, chain)
                     if max_depth is not None and candidate.depth > max_depth:
@@ -160,7 +175,7 @@ def compare(left, right, question):
         if proof.rule is None:
             result["differences"].append((owner.name, "premise", str(proof.claim), other.status(proof.claim, other_proofs)))
             return
-        if not any(r.premises == proof.rule.premises and r.conclusion == proof.rule.conclusion for r in other.rules):
+        if not any(r.equivalent(proof.rule) for r in other.rules):
             result["differences"].append((owner.name, "rule", str(proof.rule), "not accepted by " + other.name))
         for p in proof.premises:
             inspect(p, owner, other, other_proofs)
@@ -179,19 +194,27 @@ def probe_rule(theory, rule, domains, *, exclude=()):
     Unobserved or contrary premises are not counterexamples.
     """
     variables = sorted(set().union(*(p.variables for p in rule.premises)))
-    proofs = theory.closure(exclude=set(exclude) | {rule.name} | {r.name for r in theory.rules if r.premises == rule.premises and r.conclusion == rule.conclusion})
+    proofs = theory.closure(exclude=set(exclude) | {rule.name} | {r.name for r in theory.rules if r.equivalent(rule)})
     rows = []
     for values in product(*(domains[v] for v in variables)):
         b = dict(zip(variables, values))
         premises = tuple(p.substitute(b) for p in rule.premises)
         conclusion = rule.conclusion.substitute(b)
         statuses = [theory.status(p, proofs) for p in premises]
-        if not all(s in ("supported","both") for s in statuses):
+        if any(a.substitute(b) in theory.facts and a.substitute(b).opposite() not in theory.facts for a in rule.unless):
+            classification = "explicit exception"
+        elif not all(s in ("supported","both") for s in statuses):
             classification = "inapplicable" if "opposed" in statuses else "insufficient premises"
         elif "both" in statuses:
             classification = "contested premises"
         else:
             classification = {"supported": "supporting case", "opposed": "counterexample", "both": "contested conclusion", "unknown": "open question"}[theory.status(conclusion, proofs)]
+            # A normative inference is grounds for a different judgment, not
+            # an independently observed counterexample to a factual law.
+            if classification == "counterexample" and proofs[conclusion.opposite()].judgment:
+                classification = "competing judgment"
+            if classification == "supporting case" and proofs[conclusion].judgment:
+                classification = "judgment support"
         rows.append((b, classification, conclusion))
     return rows
 
@@ -213,7 +236,11 @@ def generalize(proof: Proof, name: str, lift: dict[str, str]):
             yield from leaves(child)
     def lifted(a):
         return a.substitute(lift)
-    return Rule(name, tuple(dict.fromkeys(lifted(p) for p in leaves(proof))), lifted(proof.claim))
+    def conditional(p):
+        return bool(p.rule and p.rule.unless) or any(conditional(k) for k in p.premises)
+    if conditional(proof):
+        raise ValueError("cannot generalize a conditional exception without its bindings")
+    return Rule(name, tuple(dict.fromkeys(lifted(p) for p in leaves(proof))), lifted(proof.claim), "judgment" if proof.judgment else "fact")
 
 
 def transfer(statement: Atom, old: str, new: str):
@@ -225,4 +252,4 @@ def transfer(statement: Atom, old: str, new: str):
 
 def restrict(rule: Rule, name: str, *conditions: Atom):
     """Propose a more narrowly applicable version; leave the original alone."""
-    return Rule(name, tuple(dict.fromkeys(rule.premises + conditions)), rule.conclusion)
+    return Rule(name, tuple(dict.fromkeys(rule.premises + conditions)), rule.conclusion, rule.kind, rule.unless)

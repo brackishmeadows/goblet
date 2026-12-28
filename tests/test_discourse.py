@@ -83,6 +83,62 @@ class DiscourseTests(unittest.TestCase):
         self.assertEqual(d.revisions,[])
         self.assertIn(ELIGIBLE,a.theory.rules)
 
+    def test_rival_judgment_is_not_a_counterexample(self):
+        title=Rule("title matters",(P("title","?x"),),P("keep","?x"),"judgment")
+        need=Rule("need matters",(P("hungry","?x"),),P("!keep","?x"),"judgment")
+        a=part("A",[P("title","C")],[title],trusted=frozenset({"B"}))
+        b=part("B",[P("hungry","C")],[need],trusted=frozenset({"A"}))
+        d=Dialogue(Situation(P("keep","C")),a,b)
+        self.assertIn("weigh_reason",kinds(d))
+        self.assertEqual(d.revisions,[])
+        self.assertIn(title,a.theory.rules)
+        self.assertIn(need,b.theory.rules)
+        self.assertIn(P("hungry","C"),a.theory.facts)
+        self.assertIn(P("title","C"),b.theory.facts)
+        self.assertEqual(a.theory.status(P("keep","C")),"supported")
+        self.assertEqual(b.theory.status(P("keep","C")),"opposed")
+
+    def test_release_defeats_application_not_history(self):
+        promise=Rule("promise binds",(P("promised","?x"),),P("owes","?x"),"judgment",(P("released","?x"),))
+        release=Rule("release ends debt",(P("released","?x"),),P("!owes","?x"),"judgment")
+        a=part("A",[P("promised","C"),P("promised","D")],[promise,release],trusted=frozenset({"B"}))
+        b=part("B",[P("released","C")],[promise,release],trusted=frozenset({"A"}))
+        self.assertEqual(a.theory.status(P("owes","C")),"supported")
+        d=Dialogue(Situation(P("owes","C")),a,b)
+        self.assertIn("accept_exception",kinds(d))
+        self.assertEqual(a.theory.status(P("owes","C")),"opposed")
+        self.assertEqual(a.theory.status(P("owes","D")),"supported")
+        self.assertIn(P("promised","C"),a.theory.facts)
+        self.assertIn(promise,a.theory.rules)
+        self.assertEqual(d.revisions,[])
+
+    def test_contested_release_does_not_silence_both_grounds(self):
+        q=P("owes","C")
+        promise=Rule("promise binds",(P("promised","?x"),),P("owes","?x"),"judgment",(P("released","?x"),))
+        release=Rule("release ends debt",(P("released","?x"),),P("!owes","?x"),"judgment")
+        a=part("A",[P("promised","C"),P("released","C"),P("!released","C")],[promise,release])
+        self.assertEqual(a.theory.status(q),"both")
+        d=Dialogue(Situation(q),a,part("B",[],[]))
+        self.assertEqual(kinds(d),["conflict"])
+        self.assertEqual(d.outcome,"contested")
+
+    def test_normative_derived_opposite_not_factual_disproof(self):
+        rule=Rule("observed fact",(P("test","?x"),),P("result","?x"))
+        rival=Rule("norm",(P("custom","?x"),),P("!result","?x"),"judgment")
+        a=part("A",[P("test","C"),P("custom","C")],[rule,rival])
+        self.assertIsNone(revise_rule(a.theory,rule))
+        self.assertIn(rule,a.theory.rules)
+
+    def test_untrusted_release_is_not_known(self):
+        promise=Rule("promise binds",(P("promised","?x"),),P("owes","?x"),"judgment",(P("released","?x"),))
+        a=part("A",[P("promised","C")],[promise])
+        b=part("B",[P("released","C")],[])
+        d=Dialogue(Situation(P("owes","C")),a,b)
+        self.assertIn("counterexample_disputed",kinds(d))
+        self.assertEqual(a.theory.status(P("owes","C")),"supported")
+        self.assertNotIn(P("released","C"),a.theory.facts)
+        self.assertNotEqual(a.theory.status(P("owes","D")),"supported")
+
     def test_low_depth_asks_about_one_step(self):
         a=part("A",[P("twin","C"),P("owns","C","house")],[PERSON,RIGHT])
         b=part("B",[P("owns","C","house")],[PERSON,RIGHT])

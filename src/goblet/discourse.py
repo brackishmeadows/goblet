@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from itertools import product
 from .engagement import Participant, Situation, Move
-from .propositions import Atom, Proof, Rule, restrict, probe_rule
+from .propositions import Atom, Proof, Rule, restrict, probe_rule, bind
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,8 @@ def revise_rule(theory, rule, *, budget=4096):
     Open cases remain open. If no restriction qualifies, suspend the old rule.
     Untrusted reports never become counterexamples merely by being reported.
     """
-    if rule not in theory.rules:
+    # A contrary moral/legal judgment is not an empirical falsification.
+    if rule.kind == "judgment" or rule not in theory.rules:
         return None
     rows = _observations(theory, rule, budget)
     if rows is None:
@@ -66,7 +67,7 @@ def revise_rule(theory, rule, *, budget=4096):
     good = [(b, q) for b, kind, q in rows if kind == "supporting case"]
     if not bad:
         return None
-    equivalent={r.name for r in theory.rules if r.premises==rule.premises and r.conclusion==rule.conclusion}
+    equivalent={r.name for r in theory.rules if r.equivalent(rule)}
     independent = theory.closure(exclude=equivalent | {rule.name})
     candidates = set()
     variables = sorted(set().union(*(p.variables for p in rule.premises)))
@@ -178,6 +179,9 @@ class Dialogue:
         proofs=self._proofs(p, issue.blocked)
         # The proponent can try a different derivation once an inference fails.
         proof=proofs.get(q)
+        if proof and p.theory.status(q,proofs)=="both" and proof.rule and proof.rule.kind=="judgment":
+            self._finish(False,"contested")
+            return self._say(p,"conflict",q,"I have grounds both ways: "+str(q)+" and "+str(q.opposite())+".",proof=proof,evidence=(proofs[q.opposite()],))
         if proof is None or proof in issue.attempted or p.theory.status(q, proofs) == "both":
             # At the opening, an advocate may actually hold the negative
             # position. Don't mistake "can prove not-X" for no opinion on X.
@@ -236,7 +240,18 @@ class Dialogue:
             self._finish(False,"unresolved")
             return self._say(critic,"limited",q,"I cannot hold all these steps together.")
         # A shared rule can still be challenged by an independent case.
-        rows=_observations(critic.theory,rule)
+        # Explicitly disclosed exceptions defeat a particular application,
+        # not the underlying obligation or doctrine.
+        bindings={}
+        for pattern, actual in zip(rule.premises, proof.premises):
+            bindings=bind(pattern,actual.claim,bindings)
+        exception=next((local[a.substitute(bindings)] for a in rule.unless
+                        if a.substitute(bindings) in critic.theory.facts and a.substitute(bindings).opposite() not in critic.theory.facts and a.substitute(bindings) in local),None)
+        if exception is not None and not critic.false_avowal:
+            issue.counterproof=exception
+            issue.stage="exception"
+            return self._say(critic,"exception",q,"That rule does not apply here: "+str(exception.claim)+".",proof=exception,rule=rule)
+        rows=_observations(critic.theory,rule) if rule.kind=="fact" else None
         independent=self._proofs(critic,{rule.name})
         bad=next(((b,c) for b,k,c in rows or [] if k=="counterexample" and c.opposite() in independent and all(p.substitute(b) in independent for p in rule.premises)),None)
         if bad and not critic.false_avowal:
@@ -246,7 +261,8 @@ class Dialogue:
             issue.counterproof=independent[c.opposite()]
             issue.counterpremises=tuple(independent[p.substitute(b)] for p in rule.premises)
             return self._say(critic,"counterexample",c,"Your rule also covers "+str(c)+", but "+str(c.opposite())+".",proof=issue.counterproof,rule=rule,evidence=issue.counterpremises)
-        if not any(r.premises == rule.premises and r.conclusion == rule.conclusion for r in critic.theory.rules):
+        shared=any(r.equivalent(rule) for r in critic.theory.rules)
+        if not shared and rule.kind=="fact":
             issue.blocked.add(rule.name)
             issue.stage="present"
             return self._say(critic,"challenge_rule",q,"I don't accept that "+str(rule)+".",rule=rule)
@@ -261,6 +277,15 @@ class Dialogue:
                 self.stack.append(_Issue(c,issue.speaker))
                 return self._say(critic,"challenge_premise",c,"Why "+str(c)+"?",rule=rule)
             issue.inspected.add(c)
+        if rule.kind=="judgment" and not shared:
+            # Having understood the grounds is not the same as accepting the conclusion.
+            issue.blocked.add(rule.name)
+            issue.stage="present"
+            opposed=local.get(q.opposite())
+            return self._say(critic,"weigh_reason",q,
+                "I understand those grounds, but they do not settle "+str(q)+"."
+                + (" I have another reason: "+str(opposed.claim)+"." if opposed else ""),
+                proof=opposed,rule=rule)
         if status=="unknown" and proof.depth>min(critic.depth,critic.attention):
             self._finish(False,"unresolved")
             return self._say(critic,"limited",q,"I cannot hold all these steps together.")
@@ -333,6 +358,15 @@ class Dialogue:
             i.stage="present"
             i.child_result=None
             return self._say(defender,"reconsider",i.question,"That premise remains disputed; can I establish my claim another way?")
+        if i.stage=="exception":
+            if self._accept(defender,critic,i.counterproof):
+                # The original promise remains in the resident's memory.
+                i.stage="present"
+                return self._say(defender,"accept_exception",i.question,
+                    "Then that case is different: "+str(i.counterproof.claim)+".",proof=i.counterproof)
+            i.blocked.add(i.proof.rule.name)
+            i.stage="present"
+            return self._say(defender,"counterexample_disputed",i.question,"I have not accepted that exception.")
         if i.stage=="counterexample":
             # Require known antecedents as well as an independently accepted
             # negative example. Do not import the critic's other private beliefs.
